@@ -85,6 +85,20 @@ class Saved(unittest.TestCase):
         self.assertFalse(os.path.exists(self.path))
 
 
+class Entries(unittest.TestCase):
+    def test_switched_off_in_session_settings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "night-light.desktop")
+            settings.set_autostart(True, path)
+            self.assertTrue(settings.autostart_enabled(path))
+            with open(path, "a") as f:
+                f.write("Hidden=true\n")
+            self.assertFalse(settings.autostart_enabled(path))
+
+    def test_awkward_paths_are_escaped(self):
+        self.assertEqual(settings.quoted('/a "b" $c 5%'), '/a \\\\"b\\\\" \\\\$c 5%%')
+
+
 class Behaviour(unittest.TestCase):
     def setUp(self):
         self.saved = []
@@ -154,6 +168,30 @@ class Behaviour(unittest.TestCase):
             self.app.quit()
         self.assertEqual(self.screen.kelvin, gamma.NEUTRAL)
         self.assertTrue(self.saved[-1]["on"])
+
+    def test_off_leaves_the_screen_alone(self):
+        self.assertEqual(self.screen.writes, 0)
+        with mock.patch.object(QApplication, "quit"):
+            self.app.quit()
+        self.assertEqual(self.screen.writes, 0)
+
+    def test_save_error_survives_the_colour_check(self):
+        self.app.toggle()
+        with mock.patch("settings.save", side_effect=OSError(28, "No space left")):
+            self.app.save()
+        self.app.keep()
+        self.assertIn("Could not save", self.window.hint.text())
+        self.app.save()
+        self.assertNotIn("Could not save", self.window.hint.text())
+
+    def test_quit_with_nothing_running_clears_the_tint(self):
+        screen = FakeScreen()
+        screen.kelvin = 3000
+        with mock.patch.object(nightlight, "Screen", return_value=screen), \
+                mock.patch.object(nightlight, "QApplication"), \
+                mock.patch.object(nightlight.QLockFile, "tryLock", return_value=True):
+            self.assertEqual(nightlight.main(["nightlight.py", "--quit"]), 0)
+        self.assertEqual(screen.kelvin, gamma.NEUTRAL)
 
     def test_failure_is_shown(self):
         self.screen.screens = 0

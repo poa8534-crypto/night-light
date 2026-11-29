@@ -46,7 +46,11 @@ def main():
     os.chmod(shortcut, 0o755)
     # XFCE asks "untrusted launcher?" unless the file is marked as trusted.
     checksum = hashlib.sha256(entry.encode()).hexdigest()
-    subprocess.run(["gio", "set", "-t", "string", shortcut, "metadata::xfce-exe-checksum", checksum], check=False)
+    try:
+        subprocess.run(["gio", "set", "-t", "string", shortcut, "metadata::xfce-exe-checksum", checksum],
+                       check=False)
+    except OSError:
+        print("gio is not installed: the desktop may ask whether to trust the shortcut.")
     settings.set_autostart(True)
     print(f"Installed:\n  {MENU}\n  {shortcut}\n  {settings.AUTOSTART}")
 

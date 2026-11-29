@@ -27,7 +27,8 @@ Keep the folder where it is: the shortcuts point into it.
   middle click switches on/off, right click has the menu.
 - Quit restores normal colours and remembers your choice for next time.
 - "Start with my computer" starts it in the panel at login.
-- If the screen ever stays warm after a crash: open Night Light and switch it off.
+- If the screen ever stays warm after a crash: run `./nightlight.py --quit`, which restores normal
+  colours even when nothing is running.
 
 Command line: `nightlight.py [--toggle | --quit | --hidden]`
 

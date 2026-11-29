@@ -11,9 +11,11 @@ import os
 import signal
 import sys
 import time
+import traceback
 
 from PyQt5.QtCore import QLockFile, QPointF, QRectF, QSocketNotifier, QStandardPaths, Qt, QTimer, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient
+from PyQt5.QtGui import (QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient,
+                         QSessionManager)
 from PyQt5.QtNetwork import QLocalServer, QLocalSocket
 from PyQt5.QtWidgets import (QAbstractButton, QApplication, QCheckBox, QFrame, QHBoxLayout, QLabel,
                              QMenu, QPushButton, QSlider, QStyle, QStyleOptionSlider, QSystemTrayIcon,
@@ -256,7 +258,9 @@ class App:
     def __init__(self, screen):
         self.screen = screen
         self.values = settings.load()
-        self.problem = ""
+        self.problem = ""  # trouble changing the colours
+        self.file_problem = ""  # trouble saving; must not be wiped by the colour check
+        self.touched = False  # have we tinted the screen this run?
         self.window = Window()
         self.window.toggle_requested.connect(self.toggle)
         self.window.warmth_chosen.connect(self.choose)
@@ -283,14 +287,20 @@ class App:
         self.keeper.timeout.connect(self.keep)
         self.keeper.start(2000)
 
-        self.apply()
+        if self.values["on"]:
+            self.apply()
+        else:
+            self.refresh()  # off: leave the screen as it is (it may carry a colour profile)
         self.tray.show()
 
     def apply(self, only_if_changed=False):
         kelvin = self.values["kelvin"] if self.values["on"] else NEUTRAL
+        self.touched = self.touched or self.values["on"]
+        before = self.problem
         done, found = self.screen.apply(kelvin, only_if_changed)
         self.problem = "" if found and done == found else "Could not change the screen colours."
-        self.refresh()
+        if not (only_if_changed and self.problem == before):  # the two-second check is usually a no-op
+            self.refresh()
 
     def keep(self):
         if self.values["on"]:  # when off, leave the screen alone
@@ -298,7 +308,7 @@ class App:
 
     def refresh(self):
         on, kelvin = self.values["on"], self.values["kelvin"]
-        self.window.show_state(on, kelvin, self.problem)
+        self.window.show_state(on, kelvin, self.problem or self.file_problem)
         icon = moon_icon(on)
         self.tray.setIcon(icon)
         self.tray.setToolTip(f"Night Light: {'on, ' + str(settings.to_percent(kelvin)) + ' %' if on else 'off'}")
@@ -318,15 +328,16 @@ class App:
         self.saver.stop()
         try:
             settings.save(self.values)
+            self.file_problem = ""
         except OSError as e:
-            self.problem = f"Could not save your settings: {e.strerror}"
-            self.refresh()
+            self.file_problem = f"Could not save your settings: {e.strerror}"
+        self.refresh()
 
     def set_autostart(self, enabled):
         try:
             settings.set_autostart(enabled)
         except OSError as e:
-            self.problem = f"Could not change autostart: {e.strerror}"
+            self.file_problem = f"Could not change autostart: {e.strerror}"
             self.refresh()
             box = self.window.autostart
             box.blockSignals(True)
@@ -359,7 +370,8 @@ class App:
         """Put the colours back. The on/off choice is kept for next time."""
         self.keeper.stop()
         self.save()
-        self.screen.apply(NEUTRAL)
+        if self.touched:
+            self.screen.apply(NEUTRAL)
         self.tray.hide()
         QApplication.quit()
 
@@ -377,13 +389,16 @@ def send(word):
 
 
 def main(argv):
-    word = {"--hidden": "", "--toggle": "toggle", "--quit": "quit"}.get(argv[1] if len(argv) > 1 else None, "show")
+    # Arguments we do not know (such as the session manager's -session) must not open the window.
+    word = {None: "show", "--hidden": "", "--toggle": "toggle", "--quit": "quit"}.get(
+        argv[1] if len(argv) > 1 else None, "")
     app = QApplication(argv[:1])
     app.setApplicationName("night-light")
     app.setDesktopFileName("night-light")
     app.setQuitOnLastWindowClosed(False)
     # Closing the window only hides it; without this, that refusal would hold up logging out.
     app.setFallbackSessionManagementEnabled(False)
+    app.saveStateRequest.connect(lambda manager: manager.setRestartHint(QSessionManager.RestartNever))
 
     # Only the copy holding the lock may run; any other passes its command on and leaves.
     runtime = QStandardPaths.writableLocation(QStandardPaths.RuntimeLocation)
@@ -397,8 +412,15 @@ def main(argv):
         print("Night Light is already running but not responding.", file=sys.stderr)
         return 1
     if word == "quit":
+        try:
+            Screen().apply(NEUTRAL)  # nothing is running: clear a tint a crashed copy left
+        except ScreenError as e:
+            print(e, file=sys.stderr)
+            return 1
         return 0
 
+    # PyQt ends the program on an unhandled error, which would leave the screen tinted.
+    sys.excepthook = traceback.print_exception
     app.setStyleSheet(STYLE)
     app.setWindowIcon(QIcon(os.path.join(HERE, "night-light.svg")))
     app.setFont(QFont(app.font().family()))
@@ -411,7 +433,8 @@ def main(argv):
     server = QLocalServer()
     server.setSocketOptions(QLocalServer.UserAccessOption)
     QLocalServer.removeServer(SERVER)  # left behind if a previous copy crashed
-    server.listen(SERVER)
+    if not server.listen(SERVER):
+        print(f"Night Light: other commands cannot reach this copy: {server.errorString()}", file=sys.stderr)
     night = App(screen)
 
     def receive():

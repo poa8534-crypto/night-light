@@ -3,6 +3,7 @@
 import json
 import math
 import os
+import sys
 
 from gamma import COLDEST, WARMEST
 
@@ -49,8 +50,16 @@ def save(values, path=PATH):
     os.replace(path + ".tmp", path)
 
 
+def quoted(path):
+    """Escape a path for use inside quotes on an Exec line, as the desktop-entry rules ask."""
+    path = path.replace("\\", "\\\\\\\\").replace("%", "%%")
+    for mark in '"`$':
+        path = path.replace(mark, "\\\\" + mark)
+    return path
+
+
 def desktop_entry(arguments=""):
-    command = f'/usr/bin/python3 "{os.path.join(HERE, "nightlight.py")}"'
+    command = f'{sys.executable or "/usr/bin/python3"} "{quoted(os.path.join(HERE, "nightlight.py"))}"'
     return ("[Desktop Entry]\n"
             "Type=Application\n"
             "Name=Night Light\n"
@@ -66,7 +75,13 @@ def desktop_entry(arguments=""):
 
 
 def autostart_enabled(path=AUTOSTART):
-    return os.path.exists(path)
+    """The entry exists and has not been switched off in the desktop's session settings."""
+    try:
+        with open(path) as f:
+            lines = [line.replace(" ", "").strip().lower() for line in f]
+    except (OSError, UnicodeDecodeError):
+        return False
+    return "hidden=true" not in lines
 
 
 def set_autostart(enabled, path=AUTOSTART):

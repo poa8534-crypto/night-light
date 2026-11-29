@@ -54,6 +54,9 @@ class ScreenError(Exception):
     pass
 
 
+_ERROR_HANDLER = c.CFUNCTYPE(c.c_int, c.c_void_p, c.c_void_p)
+
+
 class Screen:
     def __init__(self):
         try:
@@ -67,6 +70,7 @@ class Screen:
                 (x.XDefaultRootWindow, ulong, [pointer]),
                 (x.XSync, c.c_int, [pointer, c.c_int]),
                 (x.XCloseDisplay, c.c_int, [pointer]),
+                (x.XSetErrorHandler, c.c_void_p, [_ERROR_HANDLER]),
                 (r.XRRGetScreenResourcesCurrent, c.POINTER(_Resources), [pointer, ulong]),
                 (r.XRRFreeScreenResources, None, [c.POINTER(_Resources)]),
                 (r.XRRGetCrtcInfo, c.POINTER(_CrtcInfo), [pointer, c.POINTER(_Resources), ulong]),
@@ -81,9 +85,14 @@ class Screen:
         if not self.display:
             raise ScreenError("Cannot reach the X display. Night Light needs an X11 session.")
         self.root = x.XDefaultRootWindow(self.display)
+        # A monitor can vanish between two requests. Xlib's default answer to that is to end the
+        # program, which would leave the screen tinted, so note nothing and carry on: the read
+        # back afterwards shows whether the colours really changed.
+        self._ignore_errors = _ERROR_HANDLER(lambda display, error: 0)
+        x.XSetErrorHandler(self._ignore_errors)
 
-    def crtcs(self):
-        """(id, ramp size) of every display controller that is driving a screen right now."""
+    def crtcs(self, idle_too=False):
+        """(id, ramp size) of every display controller driving a screen, or of all of them."""
         res = self.r.XRRGetScreenResourcesCurrent(self.display, self.root)
         if not res:
             return []
@@ -94,7 +103,7 @@ class Screen:
                 info = self.r.XRRGetCrtcInfo(self.display, res, crtc)
                 if not info:
                     continue
-                active = info.contents.mode != 0
+                active = idle_too or info.contents.mode != 0
                 self.r.XRRFreeCrtcInfo(info)
                 size = self.r.XRRGetCrtcGammaSize(self.display, crtc) if active else 0
                 if size > 1:
@@ -115,23 +124,32 @@ class Screen:
 
     def apply(self, kelvin, only_if_changed=False):
         """Set every screen to `kelvin`. Returns (screens now showing it, screens found)."""
-        done, found = 0, self.crtcs()
+        found = self.crtcs()
+        if kelvin == NEUTRAL:
+            # Unused controllers keep their ramp, and a monitor plugged in later would get it.
+            for crtc, size in self.crtcs(idle_too=True):
+                if (crtc, size) not in found:
+                    self._write(crtc, size, ramps(size, NEUTRAL))
+        done = 0
         for crtc, size in found:
             wanted = ramps(size, kelvin)
             if only_if_changed and self.read(crtc) == wanted:
                 done += 1
                 continue
-            gamma = self.r.XRRAllocGamma(size)
-            if not gamma:
-                continue
-            for channel, values in zip((gamma.contents.red, gamma.contents.green,
-                                        gamma.contents.blue), wanted):
-                c.memmove(channel, (c.c_ushort * size)(*values), size * 2)
-            self.r.XRRSetCrtcGamma(self.display, crtc, gamma)
-            self.r.XRRFreeGamma(gamma)
-            self.x.XSync(self.display, 0)
-            done += self.read(crtc) == wanted
+            if self._write(crtc, size, wanted):
+                done += self.read(crtc) == wanted
         return done, len(found)
+
+    def _write(self, crtc, size, wanted):
+        gamma = self.r.XRRAllocGamma(size)
+        if not gamma:
+            return False
+        for channel, values in zip((gamma.contents.red, gamma.contents.green, gamma.contents.blue), wanted):
+            c.memmove(channel, (c.c_ushort * size)(*values), size * 2)
+        self.r.XRRSetCrtcGamma(self.display, crtc, gamma)
+        self.r.XRRFreeGamma(gamma)
+        self.x.XSync(self.display, 0)
+        return True
 
     def close(self):
         if self.display:
